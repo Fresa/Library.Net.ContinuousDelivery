@@ -1,0 +1,197 @@
+name: Release .NET Library
+description: Versions, packs and releases a .NET library on GitHub and NuGet.org
+author: Fredrik Arvidsson
+
+inputs:
+  project_path:
+    description: The relative path to the project
+    required: true
+
+  project_name:
+    description: The project name
+    required: true
+
+  dotnet_version:
+    description: The dotnet version to build with
+    required: false
+    default: 8.0.x
+
+  include_github_release_notes:
+    description: |
+      Should GitHub release notes be appended after semantic release notes in the release?
+      https://docs.github.com/en/repositories/releasing-projects-on-github/automatically-generated-release-notes
+    required: false
+    default: 'false'
+
+  nuget_user:
+    description: |
+      NuGet.org username (profile name) of the creator of the trusted publishing policy.
+      Requires the id-token: write permission. Ignored when nuget_api_key is set.
+      https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing
+    required: false
+
+  nuget_api_key:
+    description: |
+      NuGet.org API key with permissions to upload the created NuGet package.
+      Leave out to use trusted publishing.
+    required: false
+
+outputs:
+  major_version:
+    description: SemVer Major version
+    value: ${{ steps.versioning.outputs.major-version }}
+  minor_version:
+    description: SemVer Minor version
+    value: ${{ steps.versioning.outputs.minor-version }}
+  patch_version:
+    description: SemVer Patch version
+    value: ${{ steps.versioning.outputs.patch-version }}
+  release_tag:
+    description: The release tag
+    value: ${{ steps.release-tag.outputs.tag }}
+  release_url:
+    description: The url to the Github release
+    value: ${{ steps.release.outputs.url }}
+  nuget_package_url:
+    description: The url to the uploaded NuGet package
+    value: https://www.nuget.org/packages/${{ steps.package-id.outputs.result }}/${{ steps.release-tag.outputs.version }}
+
+runs:
+  using: composite
+  steps:
+    - name: Validate NuGet Credentials
+      if: inputs.nuget_api_key == '' && inputs.nuget_user == ''
+      shell: bash
+      run: |
+        echo "::error::Set nuget_user to use trusted publishing, or nuget_api_key"
+        exit 1
+
+    - uses: actions/checkout@v6
+      with:
+        # Fetches entire history, so we can analyze commits since last tag
+        fetch-depth: 0
+
+    - name: Determine Release Versioning
+      id: versioning
+      uses: Fresa/trunk-based-release-versioning@v0
+
+    - name: Determine Release Version
+      id: release-tag
+      shell: bash
+      run: |
+        version=${{ steps.versioning.outputs.version }}
+        last_version=${{ steps.versioning.outputs.last-version }}
+        if ${{ steps.versioning.outputs.is-prerelease }}; then
+          version="$version-pre.${{ steps.versioning.outputs.commit-count }}.$(echo ${{ steps.versioning.outputs.release-ref }} | cut -c1-8)"
+        fi
+
+        echo "tag=v$version" >> $GITHUB_OUTPUT
+        echo "last=${last_version:+v$last_version}" >> $GITHUB_OUTPUT
+        echo "version=$version" >> $GITHUB_OUTPUT
+
+    - name: Convert Commit Logs to JSON
+      id: convert-commit-logs
+      uses: mikefarah/yq@v4.30.6
+      with:
+        cmd: yq ea -o=json 'select(. != null) | [.]' "$(echo "${{ steps.versioning.outputs.commit-logs-path }}" | sed "s|^${{ github.workspace }}/||")" | tee commit_logs.json
+
+    - name: Generate Release Notes
+      id: release_notes
+      uses: Fresa/release-notes-generator@v4
+      with:
+        version: ${{ steps.release-tag.outputs.tag }}
+        last_release_ref: ${{ steps.versioning.outputs.last-release-ref }}
+        release_ref: ${{ steps.versioning.outputs.release-ref }}
+        path_to_commits: ./commit_logs.json
+
+    - name: Write Release Notes to File
+      shell: bash
+      env:
+        RELEASE_NOTES: ${{ steps.release_notes.outputs.release_notes }}
+      run: |
+        echo "$RELEASE_NOTES" > "${{ inputs.project_path }}/release_notes.txt"
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v5
+      with:
+        dotnet-version: ${{ inputs.dotnet_version }}
+
+    - name: Read package id
+      id: package-id
+      uses: mikefarah/yq@v4.30.6
+      with:
+        cmd: yq --input-format xml '.Project.PropertyGroup.PackageId' ${{ inputs.project_path }}/${{ inputs.project_name }}.csproj
+
+    - name: Pack
+      shell: bash
+      run: |
+        dotnet pack ${{ inputs.project_path }}/${{ inputs.project_name }}.csproj \
+          -c Release \
+          -o nuget-packages \
+          -p:PackageVersion=${{ steps.release-tag.outputs.version }} \
+          -p:InformationalVersion=${{ steps.release-tag.outputs.version }} \
+          -p:AssemblyVersion=${{ steps.versioning.outputs.major-version }}.0.0.0 \
+          -p:FileVersion=${{ steps.versioning.outputs.version }}.0 \
+          -p:ContinuousIntegrationBuild=true
+
+    - name: Create Tag
+      uses: actions/github-script@v8
+      with:
+        script: |
+          try {
+            await github.rest.git.createRef({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              ref: "refs/tags/${{ steps.release-tag.outputs.tag }}",
+              sha: "${{ steps.versioning.outputs.release-ref }}"
+            });
+          } catch (error) {
+            if (error.status === 422 && error.message.includes('Reference already exists')) {
+              core.info('Tag already exists, continuing.');
+            } else {
+              throw error;
+            }
+          }
+
+    - name: Create Release
+      id: release
+      uses: softprops/action-gh-release@v3
+      with:
+        body_path: ${{ inputs.project_path }}/release_notes.txt
+        tag_name: ${{ steps.release-tag.outputs.tag }}
+        prerelease: ${{ steps.versioning.outputs.is-prerelease }}
+        generate_release_notes: ${{ inputs.include_github_release_notes }}
+        previous_tag: ${{ steps.release-tag.outputs.last }}
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+
+    - name: Update Latest Minor Tag
+      uses: EndBug/latest-tag@v1
+      if: steps.versioning.outputs.is-prerelease == 'false'
+      with:
+        ref: v${{ steps.versioning.outputs.major-version }}
+        description: ${{ steps.release-tag.outputs.tag }}
+
+    - name: Update Latest Patch Tag
+      uses: EndBug/latest-tag@v1
+      if: steps.versioning.outputs.is-prerelease == 'false'
+      with:
+        ref: v${{ steps.versioning.outputs.major-version }}.${{ steps.versioning.outputs.minor-version }}
+        description: ${{ steps.release-tag.outputs.tag }}
+
+    - name: Log in to nuget.org
+      id: nuget-login
+      if: inputs.nuget_api_key == ''
+      uses: NuGet/login@v1
+      with:
+        user: ${{ inputs.nuget_user }}
+
+    - name: Publish to nuget.org
+      shell: bash
+      env:
+        NUGET_API_KEY: ${{ inputs.nuget_api_key || steps.nuget-login.outputs.NUGET_API_KEY }}
+      run: |
+        dotnet nuget push nuget-packages/${{ steps.package-id.outputs.result }}.${{ steps.release-tag.outputs.version }}.nupkg \
+          --api-key "$NUGET_API_KEY" \
+          --source https://api.nuget.org/v3/index.json \
+          --skip-duplicate

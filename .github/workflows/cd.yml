@@ -31,8 +31,41 @@ jobs:
 
   release:
     name: Release
-    uses: ./.github/workflows/release.yml
+    runs-on: ubuntu-latest
     needs: build-and-test
+    if: github.actor != 'dependabot[bot]'
+    permissions:
+      # Create release and tags
+      contents: write
+      # Trusted publishing
+      id-token: write
+    steps:
+      - name: Release
+        id: release
+        uses: $/
+        with:
+          project_path: src/Project
+          project_name: Project
+          dotnet_version: ${{ needs.build-and-test.outputs.dotnet_version }}
+          include_github_release_notes: true
+          nuget_user: ${{ secrets.NUGET_USER }}
+    outputs:
+      major_version: ${{ steps.release.outputs.major_version }}
+      minor_version: ${{ steps.release.outputs.minor_version }}
+      patch_version: ${{ steps.release.outputs.patch_version }}
+      release_tag: ${{ steps.release.outputs.release_tag }}
+      release_url: ${{ steps.release.outputs.release_url }}
+      nuget_package_url: ${{ steps.release.outputs.nuget_package_url }}
+
+  release-with-workflow:
+    name: Release with Reusable Workflow
+    uses: ./.github/workflows/release.yml
+    needs:
+      - build-and-test
+      - release
+    # Leaves the workflow untested on the default branch: releasing a commit there twice
+    # creates a second version, while a pre-release gets the same version again
+    if: github.ref_name != github.event.repository.default_branch
     with:
       project_path: src/Project
       project_name: Project
