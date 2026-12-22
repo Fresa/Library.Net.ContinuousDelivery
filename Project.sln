@@ -9,7 +9,9 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Tests", "Tests", "{412FEECD
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Solution Items", "Solution Items", "{7F07EA6F-90BF-43C6-B73F-888AE57DE73F}"
 	ProjectSection(SolutionItems) = preProject
+		action.yml = action.yml
 		.github\workflows\cd.yml = .github\workflows\cd.yml
+		.github\workflows\release.yml = .github\workflows\release.yml
 	EndProjectSection
 EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Project.IntegrationTests", "tests\Project.IntegrationTests\Project.IntegrationTests.csproj", "{40815D87-E1CA-4CE1-9818-3C23B8C986C8}"
